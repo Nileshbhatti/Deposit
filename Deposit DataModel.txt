@@ -1,0 +1,473 @@
+-- =============================================
+-- Bank of America Deposit Domain Data Model
+-- SQL Server DDL Script
+-- =============================================
+
+-- Create Schema
+CREATE SCHEMA deposit;
+GO
+
+-- =============================================
+-- Core Customer Tables
+-- =============================================
+
+CREATE TABLE deposit.Customer (
+    CustomerID INT IDENTITY(1,1) PRIMARY KEY,
+    SSN CHAR(9) NOT NULL UNIQUE,
+    FirstName NVARCHAR(50) NOT NULL,
+    LastName NVARCHAR(50) NOT NULL,
+    DateOfBirth DATE NOT NULL,
+    Email NVARCHAR(100),
+    PhoneNumber VARCHAR(20),
+    AddressLine1 NVARCHAR(100) NOT NULL,
+    AddressLine2 NVARCHAR(100),
+    City NVARCHAR(50) NOT NULL,
+    [State] CHAR(2) NOT NULL,
+    ZipCode VARCHAR(10) NOT NULL,
+    CustomerSince DATE NOT NULL DEFAULT GETDATE(),
+    CustomerStatus CHAR(1) NOT NULL DEFAULT 'A' CHECK (CustomerStatus IN ('A', 'I', 'S')), -- Active, Inactive, Suspended
+    CreatedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    LastModifiedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    INDEX IX_Customer_Name (LastName, FirstName),
+    INDEX IX_Customer_SSN (SSN)
+);
+
+-- =============================================
+-- Account Tables
+-- =============================================
+
+-- Account Types
+CREATE TABLE deposit.AccountType (
+    AccountTypeID TINYINT IDENTITY(1,1) PRIMARY KEY,
+    TypeCode VARCHAR(10) NOT NULL UNIQUE,
+    TypeName VARCHAR(50) NOT NULL,
+    Description NVARCHAR(200),
+    InterestRate DECIMAL(5,3) NOT NULL DEFAULT 0.0,
+    MinimumBalance DECIMAL(15,2),
+    MonthlyFee DECIMAL(8,2),
+    OverdraftLimit DECIMAL(10,2),
+    IsActive BIT NOT NULL DEFAULT 1
+);
+
+-- Insert standard account types
+INSERT INTO deposit.AccountType (TypeCode, TypeName, Description, InterestRate, MinimumBalance, MonthlyFee, OverdraftLimit)
+VALUES 
+    ('CHK', 'Checking Account', 'Standard checking account', 0.01, 25.00, 12.00, 1000.00),
+    ('SAV', 'Savings Account', 'Regular savings account', 0.05, 100.00, 0.00, NULL),
+    ('MMA', 'Money Market Account', 'Money market deposit account', 0.15, 2500.00, 0.00, NULL),
+    ('CD', 'Certificate of Deposit', 'Time deposit account', 0.25, 1000.00, 0.00, NULL),
+    ('IRA', 'IRA Account', 'Individual Retirement Account', 0.12, 0.00, 0.00, NULL);
+
+-- Main Account Table
+CREATE TABLE deposit.Account (
+    AccountID BIGINT IDENTITY(100000000,1) PRIMARY KEY,
+    AccountNumber VARCHAR(20) NOT NULL UNIQUE,
+    CustomerID INT NOT NULL,
+    AccountTypeID TINYINT NOT NULL,
+    AccountName NVARCHAR(100),
+    CurrentBalance DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    AvailableBalance DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    LedgerBalance DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    OpeningDate DATE NOT NULL DEFAULT GETDATE(),
+    ClosingDate DATE,
+    AccountStatus CHAR(1) NOT NULL DEFAULT 'A' CHECK (AccountStatus IN ('A', 'I', 'C', 'H')), -- Active, Inactive, Closed, Hold
+    InterestRate DECIMAL(5,3) NOT NULL DEFAULT 0.0,
+    LastInterestDate DATE,
+    OverdraftProtection BIT NOT NULL DEFAULT 0,
+    OverdraftLimit DECIMAL(10,2),
+    RoutingNumber CHAR(9) NOT NULL DEFAULT '051000017', -- BOA Routing Number
+    CreatedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    LastModifiedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    
+    CONSTRAINT FK_Account_Customer FOREIGN KEY (CustomerID) 
+        REFERENCES deposit.Customer(CustomerID),
+    CONSTRAINT FK_Account_AccountType FOREIGN KEY (AccountTypeID) 
+        REFERENCES deposit.AccountType(AccountTypeID),
+    CONSTRAINT CK_Account_Balance CHECK (AvailableBalance >= 0 OR OverdraftProtection = 1),
+    INDEX IX_Account_Customer (CustomerID),
+    INDEX IX_Account_Number (AccountNumber)
+);
+
+-- Joint Account Holders
+CREATE TABLE deposit.AccountHolder (
+    AccountHolderID INT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    CustomerID INT NOT NULL,
+    HolderType CHAR(1) NOT NULL CHECK (HolderType IN ('P', 'S')), -- Primary, Secondary
+    OwnershipPercentage DECIMAL(5,2) CHECK (OwnershipPercentage BETWEEN 0 AND 100),
+    AddedDate DATE NOT NULL DEFAULT GETDATE(),
+    RemovedDate DATE,
+    
+    CONSTRAINT FK_AccountHolder_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    CONSTRAINT FK_AccountHolder_Customer FOREIGN KEY (CustomerID) 
+        REFERENCES deposit.Customer(CustomerID),
+    CONSTRAINT UQ_AccountHolder UNIQUE (AccountID, CustomerID, HolderType)
+);
+
+-- =============================================
+-- Transaction Tables
+-- =============================================
+
+-- Transaction Types
+CREATE TABLE deposit.TransactionType (
+    TransactionTypeID SMALLINT IDENTITY(1,1) PRIMARY KEY,
+    TypeCode VARCHAR(10) NOT NULL UNIQUE,
+    TypeName VARCHAR(50) NOT NULL,
+    Description NVARCHAR(200),
+    DebitCredit CHAR(1) NOT NULL CHECK (DebitCredit IN ('D', 'C')) -- D for Debit, C for Credit
+);
+
+INSERT INTO deposit.TransactionType (TypeCode, TypeName, Description, DebitCredit)
+VALUES
+    ('DEP', 'Deposit', 'Cash or check deposit', 'C'),
+    ('WDL', 'Withdrawal', 'Cash withdrawal', 'D'),
+    ('CHK', 'Check', 'Check payment', 'D'),
+    ('TFR', 'Transfer', 'Account transfer', 'B'),
+    ('FEE', 'Fee', 'Service fee', 'D'),
+    ('INT', 'Interest', 'Interest payment', 'C'),
+    ('ATM', 'ATM Transaction', 'ATM withdrawal/deposit', 'B'),
+    ('POS', 'Point of Sale', 'Debit card purchase', 'D'),
+    ('ACH', 'ACH Transfer', 'Automated Clearing House', 'B'),
+    ('WIR', 'Wire Transfer', 'Wire transfer', 'B');
+
+-- Transaction Status
+CREATE TABLE deposit.TransactionStatus (
+    StatusID TINYINT IDENTITY(1,1) PRIMARY KEY,
+    StatusCode VARCHAR(10) NOT NULL UNIQUE,
+    StatusName VARCHAR(50) NOT NULL,
+    Description NVARCHAR(200)
+);
+
+INSERT INTO deposit.TransactionStatus (StatusCode, StatusName, Description)
+VALUES
+    ('PEND', 'Pending', 'Transaction is pending processing'),
+    ('COMP', 'Completed', 'Transaction completed successfully'),
+    ('FAIL', 'Failed', 'Transaction failed'),
+    ('VOID', 'Voided', 'Transaction was voided'),
+    ('HOLD', 'On Hold', 'Transaction placed on hold'),
+    ('CANC', 'Cancelled', 'Transaction was cancelled');
+
+-- Main Transaction Table
+CREATE TABLE deposit.[Transaction] (
+    TransactionID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    TransactionReference VARCHAR(50) NOT NULL UNIQUE,
+    AccountID BIGINT NOT NULL,
+    TransactionTypeID SMALLINT NOT NULL,
+    StatusID TINYINT NOT NULL DEFAULT 1,
+    TransactionDate DATETIME NOT NULL DEFAULT GETDATE(),
+    PostingDate DATE,
+    Amount DECIMAL(15,2) NOT NULL,
+    RunningBalance DECIMAL(15,2),
+    Description NVARCHAR(200),
+    MerchantName NVARCHAR(100),
+    CheckNumber VARCHAR(20),
+    Location VARCHAR(100),
+    Channel VARCHAR(20) CHECK (Channel IN ('BRANCH', 'ATM', 'ONLINE', 'MOBILE', 'PHONE', 'POS')),
+    CreatedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    
+    CONSTRAINT FK_Transaction_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    CONSTRAINT FK_Transaction_Type FOREIGN KEY (TransactionTypeID) 
+        REFERENCES deposit.TransactionType(TransactionTypeID),
+    CONSTRAINT FK_Transaction_Status FOREIGN KEY (StatusID) 
+        REFERENCES deposit.TransactionStatus(StatusID),
+    INDEX IX_Transaction_AccountDate (AccountID, TransactionDate),
+    INDEX IX_Transaction_Date (TransactionDate),
+    INDEX IX_Transaction_Reference (TransactionReference)
+);
+
+-- Transfer Transactions (for transfers between accounts)
+CREATE TABLE deposit.AccountTransfer (
+    TransferID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    TransactionFromID BIGINT NOT NULL,
+    TransactionToID BIGINT NOT NULL,
+    TransferDate DATETIME NOT NULL DEFAULT GETDATE(),
+    TransferAmount DECIMAL(15,2) NOT NULL,
+    TransferReference VARCHAR(50) NOT NULL UNIQUE,
+    
+    CONSTRAINT FK_Transfer_From FOREIGN KEY (TransactionFromID) 
+        REFERENCES deposit.[Transaction](TransactionID),
+    CONSTRAINT FK_Transfer_To FOREIGN KEY (TransactionToID) 
+        REFERENCES deposit.[Transaction](TransactionID),
+    INDEX IX_Transfer_Reference (TransferReference)
+);
+
+-- =============================================
+-- Check and Debit Card Tables
+-- =============================================
+
+-- Check Book
+CREATE TABLE deposit.CheckBook (
+    CheckBookID INT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    StartingCheckNumber INT NOT NULL,
+    EndingCheckNumber INT NOT NULL,
+    NumberOfChecks SMALLINT NOT NULL,
+    IssueDate DATE NOT NULL DEFAULT GETDATE(),
+    Status CHAR(1) NOT NULL DEFAULT 'A' CHECK (Status IN ('A', 'U', 'C')), -- Active, Used, Cancelled
+    
+    CONSTRAINT FK_CheckBook_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    INDEX IX_CheckBook_Account (AccountID)
+);
+
+-- Check Register
+CREATE TABLE deposit.CheckRegister (
+    CheckID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    CheckNumber INT NOT NULL,
+    CheckBookID INT,
+    Amount DECIMAL(15,2) NOT NULL,
+    Payee NVARCHAR(100) NOT NULL,
+    IssueDate DATE NOT NULL DEFAULT GETDATE(),
+    ClearDate DATE,
+    Status CHAR(1) NOT NULL DEFAULT 'O' CHECK (Status IN ('O', 'C', 'V', 'S')), -- Outstanding, Cleared, Void, Stopped
+    TransactionID BIGINT,
+    
+    CONSTRAINT FK_CheckRegister_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    CONSTRAINT FK_CheckRegister_CheckBook FOREIGN KEY (CheckBookID) 
+        REFERENCES deposit.CheckBook(CheckBookID),
+    CONSTRAINT FK_CheckRegister_Transaction FOREIGN KEY (TransactionID) 
+        REFERENCES deposit.[Transaction](TransactionID),
+    CONSTRAINT UQ_Check_AccountNumber UNIQUE (AccountID, CheckNumber),
+    INDEX IX_CheckRegister_Status (Status, ClearDate)
+);
+
+-- Debit Cards
+CREATE TABLE deposit.DebitCard (
+    CardID INT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    CardNumber VARCHAR(19) NOT NULL UNIQUE,
+    CardHolderName NVARCHAR(100) NOT NULL,
+    ExpirationDate DATE NOT NULL,
+    CVV VARCHAR(4) NOT NULL,
+    IssueDate DATE NOT NULL DEFAULT GETDATE(),
+    ActivationDate DATE,
+    CardStatus CHAR(1) NOT NULL DEFAULT 'I' CHECK (CardStatus IN ('I', 'A', 'S', 'L', 'C')), -- Issued, Active, Suspended, Lost, Cancelled
+    DailyLimit DECIMAL(10,2),
+    TransactionLimit DECIMAL(8,2),
+    LastUsedDate DATE,
+    
+    CONSTRAINT FK_DebitCard_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    INDEX IX_DebitCard_Account (AccountID),
+    INDEX IX_DebitCard_Number (CardNumber)
+);
+
+-- =============================================
+-- Interest and Fee Tables
+-- =============================================
+
+-- Interest Rates
+CREATE TABLE deposit.InterestRateSchedule (
+    RateID INT IDENTITY(1,1) PRIMARY KEY,
+    AccountTypeID TINYINT NOT NULL,
+    EffectiveDate DATE NOT NULL,
+    Rate DECIMAL(5,3) NOT NULL,
+    MinimumBalance DECIMAL(15,2),
+    MaximumBalance DECIMAL(15,2),
+    TierNumber TINYINT NOT NULL DEFAULT 1,
+    
+    CONSTRAINT FK_InterestRate_AccountType FOREIGN KEY (AccountTypeID) 
+        REFERENCES deposit.AccountType(AccountTypeID),
+    CONSTRAINT UQ_RateSchedule UNIQUE (AccountTypeID, EffectiveDate, TierNumber)
+);
+
+-- Fees
+CREATE TABLE deposit.FeeSchedule (
+    FeeID INT IDENTITY(1,1) PRIMARY KEY,
+    FeeCode VARCHAR(10) NOT NULL UNIQUE,
+    FeeName VARCHAR(50) NOT NULL,
+    Description NVARCHAR(200),
+    Amount DECIMAL(8,2) NOT NULL,
+    Percentage DECIMAL(5,2),
+    MinimumFee DECIMAL(8,2),
+    MaximumFee DECIMAL(8,2),
+    EffectiveDate DATE NOT NULL,
+    ExpirationDate DATE,
+    IsActive BIT NOT NULL DEFAULT 1
+);
+
+INSERT INTO deposit.FeeSchedule (FeeCode, FeeName, Description, Amount, EffectiveDate)
+VALUES
+    ('ODF', 'Overdraft Fee', 'Fee for overdrawn account', 35.00, '2000-01-01'),
+    ('NSF', 'Non-Sufficient Funds', 'Returned check fee', 35.00, '2000-01-01'),
+    ('MON', 'Monthly Fee', 'Monthly maintenance fee', 12.00, '2000-01-01'),
+    ('ATM', 'ATM Fee', 'Out-of-network ATM fee', 2.50, '2000-01-01'),
+    ('WIR', 'Wire Transfer Fee', 'Outgoing wire transfer fee', 30.00, '2000-01-01');
+
+-- Applied Fees
+CREATE TABLE deposit.AppliedFee (
+    AppliedFeeID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    FeeID INT NOT NULL,
+    TransactionID BIGINT,
+    FeeDate DATE NOT NULL DEFAULT GETDATE(),
+    Amount DECIMAL(8,2) NOT NULL,
+    Description NVARCHAR(200),
+    Waived BIT NOT NULL DEFAULT 0,
+    WaivedBy INT,
+    WaivedDate DATE,
+    WaivedReason NVARCHAR(200),
+    
+    CONSTRAINT FK_AppliedFee_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    CONSTRAINT FK_AppliedFee_Fee FOREIGN KEY (FeeID) 
+        REFERENCES deposit.FeeSchedule(FeeID),
+    CONSTRAINT FK_AppliedFee_Transaction FOREIGN KEY (TransactionID) 
+        REFERENCES deposit.[Transaction](TransactionID),
+    INDEX IX_AppliedFee_AccountDate (AccountID, FeeDate)
+);
+
+-- =============================================
+-- Statement Tables
+-- =============================================
+
+CREATE TABLE deposit.AccountStatement (
+    StatementID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    StatementDate DATE NOT NULL,
+    StartDate DATE NOT NULL,
+    EndDate DATE NOT NULL,
+    BeginningBalance DECIMAL(15,2) NOT NULL,
+    EndingBalance DECIMAL(15,2) NOT NULL,
+    TotalCredits DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    TotalDebits DECIMAL(15,2) NOT NULL DEFAULT 0.00,
+    InterestEarned DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    FeesCharged DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    StatementGeneratedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    StatementPath NVARCHAR(500),
+    
+    CONSTRAINT FK_Statement_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    CONSTRAINT UQ_Statement_Period UNIQUE (AccountID, StartDate, EndDate),
+    INDEX IX_Statement_Date (StatementDate)
+);
+
+-- =============================================
+-- Security and Compliance Tables
+-- =============================================
+
+-- Login Credentials (simplified)
+CREATE TABLE deposit.AccountLogin (
+    LoginID INT IDENTITY(1,1) PRIMARY KEY,
+    CustomerID INT NOT NULL UNIQUE,
+    Username VARCHAR(50) NOT NULL UNIQUE,
+    PasswordHash VARBINARY(256) NOT NULL,
+    PasswordSalt VARBINARY(128) NOT NULL,
+    LastLoginDate DATETIME,
+    FailedAttempts TINYINT NOT NULL DEFAULT 0,
+    IsLocked BIT NOT NULL DEFAULT 0,
+    LockedUntil DATETIME,
+    MFAEnabled BIT NOT NULL DEFAULT 1,
+    CreatedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    
+    CONSTRAINT FK_AccountLogin_Customer FOREIGN KEY (CustomerID) 
+        REFERENCES deposit.Customer(CustomerID)
+);
+
+-- Account Alerts
+CREATE TABLE deposit.AccountAlert (
+    AlertID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    AccountID BIGINT NOT NULL,
+    AlertType VARCHAR(20) NOT NULL,
+    AlertMessage NVARCHAR(500) NOT NULL,
+    AlertDate DATETIME NOT NULL DEFAULT GETDATE(),
+    IsRead BIT NOT NULL DEFAULT 0,
+    ReadDate DATETIME,
+    Priority CHAR(1) CHECK (Priority IN ('H', 'M', 'L')), -- High, Medium, Low
+    
+    CONSTRAINT FK_AccountAlert_Account FOREIGN KEY (AccountID) 
+        REFERENCES deposit.Account(AccountID),
+    INDEX IX_AccountAlert_Account (AccountID, AlertDate)
+);
+
+-- =============================================
+-- Audit Tables
+-- =============================================
+
+CREATE TABLE deposit.AccountAudit (
+    AuditID BIGINT IDENTITY(1,1) PRIMARY KEY,
+    TableName VARCHAR(100) NOT NULL,
+    RecordID VARCHAR(50) NOT NULL,
+    Operation CHAR(1) NOT NULL CHECK (Operation IN ('I', 'U', 'D')), -- Insert, Update, Delete
+    OldValues NVARCHAR(MAX),
+    NewValues NVARCHAR(MAX),
+    ChangedBy VARCHAR(100),
+    ChangedDate DATETIME NOT NULL DEFAULT GETDATE(),
+    ClientIP VARCHAR(45),
+    
+    INDEX IX_AccountAudit_Date (ChangedDate),
+    INDEX IX_AccountAudit_Record (TableName, RecordID)
+);
+
+-- =============================================
+-- Views
+-- =============================================
+
+CREATE VIEW deposit.vw_AccountSummary AS
+SELECT 
+    a.AccountID,
+    a.AccountNumber,
+    c.CustomerID,
+    c.FirstName + ' ' + c.LastName AS CustomerName,
+    at.TypeName AS AccountType,
+    a.CurrentBalance,
+    a.AvailableBalance,
+    a.AccountStatus,
+    a.OpeningDate
+FROM deposit.Account a
+JOIN deposit.Customer c ON a.CustomerID = c.CustomerID
+JOIN deposit.AccountType at ON a.AccountTypeID = at.AccountTypeID;
+
+CREATE VIEW deposit.vw_TransactionHistory AS
+SELECT 
+    t.TransactionID,
+    t.TransactionReference,
+    a.AccountNumber,
+    tt.TypeName AS TransactionType,
+    ts.StatusName AS TransactionStatus,
+    t.TransactionDate,
+    t.PostingDate,
+    t.Amount,
+    t.RunningBalance,
+    t.Description,
+    t.Channel
+FROM deposit.[Transaction] t
+JOIN deposit.Account a ON t.AccountID = a.AccountID
+JOIN deposit.TransactionType tt ON t.TransactionTypeID = tt.TransactionTypeID
+JOIN deposit.TransactionStatus ts ON t.StatusID = ts.StatusID;
+
+-- =============================================
+-- Indexes for Performance
+-- =============================================
+
+-- Additional Indexes
+CREATE INDEX IX_Transaction_PostingDate ON deposit.[Transaction] (PostingDate) INCLUDE (AccountID, Amount);
+CREATE INDEX IX_Account_Status_Balance ON deposit.Account (AccountStatus, CurrentBalance) INCLUDE (AccountNumber, CustomerID);
+CREATE INDEX IX_Customer_Status ON deposit.Customer (CustomerStatus, CustomerSince);
+CREATE INDEX IX_Transaction_Amount ON deposit.[Transaction] (Amount) WHERE Amount > 10000;
+CREATE INDEX IX_AccountHolder_Active ON deposit.AccountHolder (AccountID) WHERE RemovedDate IS NULL;
+
+-- =============================================
+-- Comments for Documentation
+-- =============================================
+
+EXEC sp_addextendedproperty 
+    @name = N'MS_Description', 
+    @value = N'Bank of America Deposit Domain Data Model - Core banking tables for deposit accounts',
+    @level0type = N'SCHEMA', @level0name = 'deposit';
+
+EXEC sp_addextendedproperty 
+    @name = N'MS_Description', 
+    @value = N'Main customer information table',
+    @level0type = N'SCHEMA', @level0name = 'deposit',
+    @level1type = N'TABLE', @level1name = 'Customer';
+
+EXEC sp_addextendedproperty 
+    @name = N'MS_Description', 
+    @value = N'Primary deposit account table',
+    @level0type = N'SCHEMA', @level0name = 'deposit',
+    @level1type = N'TABLE', @level1name = 'Account';

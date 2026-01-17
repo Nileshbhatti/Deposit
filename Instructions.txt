@@ -1,0 +1,16 @@
+pip install -r requirements.txt
+Configure database connection in .env file
+python bank_data_generator.py
+
+# incremental.py
+generator = BankDataGenerator()
+generator.connect_db()
+
+# Add only new customers
+new_customers = generator.generate_customers(100)
+generator.insert_customers(new_customers)
+
+# Add transactions for existing accounts
+existing_accounts = generator.get_existing_accounts()
+new_transactions = generator.generate_transactions(existing_accounts[:100])
+generator.insert_transactions(new_transactions)

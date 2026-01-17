@@ -1,0 +1,5 @@
+pyodbc>=4.0.39
+faker>=19.3.0
+pandas>=2.0.0
+tqdm>=4.65.0
+python-dateutil>=2.8.2
